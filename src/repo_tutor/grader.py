@@ -40,6 +40,64 @@ def _grade_code_mc(question_data: dict, given_answer: str) -> tuple:
     return 0, "Could not grade this question type"
 
 
+def _extract_json_from_response(response: str):
+    """Extract JSON from model response that may include thinking process format.
+
+    Handles formats like:
+    - {"score": 2, "explanation": "..."}
+    - "Here's a thinking process:\n\n...\n\n{"score": 2, "explanation": "..."}"
+    - JSON at the end after last brace
+    """
+    import json
+    import re
+
+    # Try to parse the full response as JSON first
+    try:
+        return json.loads(response)
+    except (json.JSONDecodeError, ValueError):
+        pass
+
+    # Try finding JSON from the last '{' to the last '}'
+    last_brace = response.rfind('{')
+    last_curly = response.rfind('}')
+    if last_brace >= 0 and last_curly > last_brace:
+        json_str = response[last_brace:last_curly + 1]
+        try:
+            return json.loads(json_str)
+        except (json.JSONDecodeError, ValueError):
+            pass
+
+    # Try finding JSON with "score" and "explanation" keys
+    match = re.search(r'\\{"score":\\s*\\d+\\s*,\\s*\"explanation\"\\s*:\\s*[^}]*\\}', response)
+    if match:
+        try:
+            return json.loads(match.group(0))
+        except (json.JSONDecodeError, ValueError):
+            pass
+
+    # If no JSON found, try to extract score from thinking process text
+    # Patterns like "Score: 2", "score 2", "will give a score of 2", etc.
+    score_patterns = [
+        r'score\s*[:=]\s*(\d)',
+        r'(\d)\s*:\s*fully correct',
+        r'give\s*a\s*score\s*of\s*(\d)',
+        r'score\s*(\d)',
+    ]
+    for pattern in score_patterns:
+        match = re.search(pattern, response, re.IGNORECASE)
+        if match:
+            try:
+                score = int(match.group(1))
+                # Extract explanation - text after "explanation" or after the score discussion
+                expl_match = re.search(r'explanation[:\s]+(.+?)(?:\n|$)', response, re.IGNORECASE | re.DOTALL)
+                explanation = expl_match.group(1).strip() if expl_match else "Model graded but response not parseable as JSON"
+                return {"score": score, "explanation": explanation}
+            except (ValueError, IndexError):
+                pass
+
+    return None
+
+
 def _grade_code_short(question_data: dict, given_answer: str, repo_path: Path) -> tuple:
     """Grade a short answer question using the model.
 
@@ -100,23 +158,29 @@ The score must be an integer (0, 1, or 2).
 
         response = ask(prompt, max_tokens=500)
 
-        # Handle content = None
-        content = response if response else "{}"
+        # Try to extract JSON from response (may include thinking process format)
+        graded = _extract_json_from_response(response)
 
-        try:
-            graded = json.loads(content)
+        if graded is not None:
             score = int(graded.get("score", 0))
             explanation = graded.get("explanation", "No explanation provided")
-
-            # Clamp score to 0-2 range
-            score = max(0, min(2, score))
-
-            return score, explanation
-        except (json.JSONDecodeError, ValueError):
-            # If model response is not valid JSON, give partial credit
+        else:
+            # If JSON parsing fails, check for key terms in the response
+            content = response or ""
             if "correct" in content.lower() or "partially" in content.lower():
-                return 1, "Model graded but response not parseable as JSON"
-            return 0, "Could not parse model grading response"
+                score = 1
+                explanation = "Model graded but response not parseable as JSON"
+            elif "wrong" in content.lower() or "incorrect" in content.lower():
+                score = 0
+                explanation = "Model graded but response not parseable as JSON"
+            else:
+                score = 0
+                explanation = "Model graded but response not parseable as JSON"
+
+        # Clamp score to 0-2 range
+        score = max(0, min(2, score))
+
+        return score, explanation
 
     except Exception as e:
         return 0, f"Grading error: {str(e)}"
