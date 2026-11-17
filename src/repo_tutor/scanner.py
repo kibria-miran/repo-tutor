@@ -121,7 +121,7 @@ def scan_repo(repo_path: str):
         repo_path: Path to the repository to scan.
     """
     repo_path = Path(repo_path).resolve()
-    db_path = repo_path.parent / "repo_tutor.db"
+    db_path = repo_path / "repo_tutor.db"
     # Ensure parent directory exists
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
